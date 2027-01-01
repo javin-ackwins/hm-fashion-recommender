@@ -5,6 +5,9 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       OLLAMA_URL: http://ollama:11434/api/chat
+      OMP_NUM_THREADS: ${MATH_THREADS:-16}           # threads for each calculation
+      OPENBLAS_NUM_THREADS: ${MATH_THREADS:-16}
+      WEB_CONCURRENCY: ${API_PROCESSES:-1}           # how many copies of the API run side by side
     volumes:                                  # ":ro" = the container may read these, not change them
       - ./data/serving:/app/data/serving:ro
       - ./data/processed:/app/data/processed:ro

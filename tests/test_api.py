@@ -60,3 +60,9 @@ def test_search_works_and_survives_a_missing_llm(client):
 ])
 def test_bad_requests_get_a_clear_answer(client, url, status):
     assert client.get(url).status_code == status
+
+def test_search_does_not_wait_while_the_llm_is_loading(client):
+    services = client.app.state.services
+    services.llm_ready = False
+    assert client.get("/search", params={"q": "blue dress"}).json()["mode"] == "basic"
+    services.llm_ready = True

@@ -16,6 +16,7 @@ os.environ.setdefault("POLARS_MAX_THREADS", "2")
 
 import hashlib
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -67,6 +68,7 @@ class Services:
     parser: QueryParser
     cache: Cache = field(default_factory=lambda: Cache(None))
     version: str = "test"         # part of every cache key, so a new model never gets old answers
+    llm_ready: bool = True
 
     def __post_init__(self):
         # The vectors of the products that are in the shop now, ready for /similar
@@ -75,6 +77,19 @@ class Services:
             rows = self.recommender.vector_row[name]
             shop = [a for a in self.engine.ids.tolist() if a in rows]
             self.shop_vectors[name] = (shop, vectors[[rows[a] for a in shop]])
+
+    def warm_up_llm(self, patience: float = 300, retry: float = 20) -> None:
+        """Load the LLM in the background. Until it is ready, search uses the basic version,
+        so no customer has to wait for it."""
+        slow_parser = QueryParser(self.engine, self.parser.model, self.parser.url, patience, self.parser.keep_alive)
+        while not self.llm_ready:
+            try:
+                slow_parser._ask("dress")
+                self.llm_ready = True
+                log.info("LLM is ready")
+            except (OSError, ValueError, KeyError) as problem:
+                log.warning("LLM is not ready yet: %r", problem)
+                time.sleep(retry)
 
     def product(self, article: int, why: str | None = None) -> Product:
         rec = self.recommender
@@ -102,9 +117,11 @@ def load_services() -> Services:
     in_shop = recommender.articles.join(recommender.items.select("article_id"), on="article_id", how="semi")
     engine = ProductSearch(in_shop, *recommender.embeddings["sim_text"], load_query_encoder())
     engine.hybrid("warm up")
-    parser = QueryParser(engine, url=os.environ.get("OLLAMA_URL", OLLAMA_URL))
+    parser = QueryParser(engine, url=os.environ.get("OLLAMA_URL", OLLAMA_URL), timeout=3, keep_alive=-1)
     version = hashlib.sha1(MODEL_FILE.read_bytes() + (SERVING_DIR / "info.json").read_bytes()).hexdigest()[:8]
-    return Services(recommender, engine, parser, Cache(os.environ.get("REDIS_URL")), version)
+    services = Services(recommender, engine, parser, Cache(os.environ.get("REDIS_URL")), version, llm_ready=False)
+    threading.Thread(target=services.warm_up_llm, daemon=True).start()
+    return services
 
 
 def create_app(services: Services | None = None) -> FastAPI:
@@ -163,6 +180,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         def make():
             mode = "smart"
             try:
+                if not s.llm_ready:
+                    raise OSError("still loading")
                 found = smart_search(s.engine, s.parser, q)
             except (OSError, ValueError, KeyError) as problem:   # Ollama is off, or gave a broken answer
                 log.warning("LLM not available, using basic search: %r", problem)

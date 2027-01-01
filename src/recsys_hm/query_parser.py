@@ -93,7 +93,10 @@ def split_wanted(query: str) -> tuple[list[str], list[str]]:
 class QueryParser:
     """Rules + LLM. Answers are remembered, so a repeated query is free."""
 
-    def __init__(self, engine: ProductSearch, model: str = LLM, url: str = OLLAMA_URL):
+    def __init__(self, engine: ProductSearch, model: str = LLM, url: str = OLLAMA_URL,
+                 timeout: float = 120, keep_alive: str | int = "30m"):
+        # timeout: give up after this many seconds. keep_alive: how long the LLM stays loaded (-1 = always)
+        self.timeout, self.keep_alive = timeout, keep_alive
         def values(column: str) -> list[str]:
             found = engine.articles[column].drop_nulls().unique().to_list()
             return sorted(v for v in found if v.lower() not in ("unknown", "undefined", "other"))
@@ -124,14 +127,14 @@ class QueryParser:
 
     def _ask(self, query: str) -> dict:
         body = {
-            "model": self.model, "stream": False, "format": self.form, "keep_alive": "30m",
+            "model": self.model, "stream": False, "format": self.form, "keep_alive": self.keep_alive,
             "options": {"temperature": 0, "seed": 0, "num_ctx": 2048, "num_predict": 150},
             "messages": [{"role": "system", "content": self.prompt},
                          {"role": "user", "content": query}],
         }
         request = urllib.request.Request(self.url, json.dumps(body).encode(),
                                          {"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
             return json.loads(json.load(response)["message"]["content"])
 
     def find_types(self, item: str) -> list[str]:

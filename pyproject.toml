@@ -38,5 +38,6 @@ pythonpath = ["src"]
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "locust>=2.49.0",
     "pytest>=9.2.0",
 ]

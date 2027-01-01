@@ -73,9 +73,18 @@ def add_features(
     history: pl.DataFrame,
     articles: pl.DataFrame,
     customer_info: pl.DataFrame,
+    items: pl.DataFrame | None = None,
+    last_day=None,
 ) -> pl.DataFrame:
-    """Add every feature column to a (customer_idx, article_id, score_...) table."""
-    last_day = history["t_dat"].max()
+    """Add every feature column to a (customer_idx, article_id, score_...) table.
+
+    items / last_day: pass these when `history` holds only the purchases of a few customers
+    (that is how the API uses it). Otherwise they are worked out from the full history.
+    """
+    if last_day is None:
+        last_day = history["t_dat"].max()
+    if items is None:
+        items = item_features(history)
     who = candidates.select("customer_idx").unique()
     info = articles.select("article_id", "product_code", "product_type_no", "section_no")
     own = history.join(who, on="customer_idx", how="semi").join(info, on="article_id", how="left")
@@ -92,7 +101,7 @@ def add_features(
     return (
         candidates
         .join(info, on="article_id", how="left")
-        .join(item_features(history), on="article_id", how="left")
+        .join(items, on="article_id", how="left")
         .join(customer_features(own, customer_info, last_day), on="customer_idx", how="left")
         .join(pair, on=["customer_idx", "article_id"], how="left")
         .join(same_product, on=["customer_idx", "product_code"], how="left")

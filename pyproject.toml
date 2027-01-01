@@ -19,6 +19,7 @@ dependencies = [
     "polars>=2.2.0",
     "pyarrow>=26.0.1",
     "pystemmer>=3.2.1",
+    "redis>=8.2.1",
     "sentence-transformers>=6.3.0",
     "torch>=2.16.0",
     "uvicorn>=0.58.0",

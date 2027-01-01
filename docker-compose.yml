@@ -1,0 +1,33 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      REDIS_URL: redis://redis:6379
+      OLLAMA_URL: http://ollama:11434/api/chat
+    volumes:                                  # ":ro" = the container may read these, not change them
+      - ./data/serving:/app/data/serving:ro
+      - ./data/processed:/app/data/processed:ro
+      - ./models:/app/models:ro
+    depends_on: [redis, ollama]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      start_period: 60s
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 200mb --maxmemory-policy allkeys-lru --save ""
+
+  ollama:
+    image: ollama/ollama
+    volumes: ["ollama:/root/.ollama"]         # keeps the downloaded LLM
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+
+volumes:
+  ollama:

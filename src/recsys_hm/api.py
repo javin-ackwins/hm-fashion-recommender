@@ -14,19 +14,21 @@ import os
 # This must be set before polars is imported.
 os.environ.setdefault("POLARS_MAX_THREADS", "2")
 
+import hashlib
 import logging
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Path, Query, Request
+from fastapi import FastAPI, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel
 
+from recsys_hm.cache import Cache
 from recsys_hm.query_parser import OLLAMA_URL, QueryParser, smart_search
 from recsys_hm.search import ProductSearch, load_query_encoder, reciprocal_rank_fusion
-from recsys_hm.serving import Recommender
+from recsys_hm.serving import MODEL_FILE, SERVING_DIR, Recommender
 
 log = logging.getLogger("uvicorn.error")
 
@@ -63,6 +65,8 @@ class Services:
     recommender: Recommender
     engine: ProductSearch
     parser: QueryParser
+    cache: Cache = field(default_factory=lambda: Cache(None))
+    version: str = "test"         # part of every cache key, so a new model never gets old answers
 
     def __post_init__(self):
         # The vectors of the products that are in the shop now, ready for /similar
@@ -98,7 +102,9 @@ def load_services() -> Services:
     in_shop = recommender.articles.join(recommender.items.select("article_id"), on="article_id", how="semi")
     engine = ProductSearch(in_shop, *recommender.embeddings["sim_text"], load_query_encoder())
     engine.hybrid("warm up")
-    return Services(recommender, engine, QueryParser(engine, url=os.environ.get("OLLAMA_URL", OLLAMA_URL)))
+    parser = QueryParser(engine, url=os.environ.get("OLLAMA_URL", OLLAMA_URL))
+    version = hashlib.sha1(MODEL_FILE.read_bytes() + (SERVING_DIR / "info.json").read_bytes()).hexdigest()[:8]
+    return Services(recommender, engine, parser, Cache(os.environ.get("REDIS_URL")), version)
 
 
 def create_app(services: Services | None = None) -> FastAPI:
@@ -121,32 +127,52 @@ def create_app(services: Services | None = None) -> FastAPI:
     def health():
         return {"status": "ok"}
 
-    @app.get("/recommend/{customer}")
-    def recommend(request: Request, customer: Annotated[int, Path(ge=0, lt=2**32 - 1)], k: HowMany = 12,
-                  age: Annotated[int | None, Query(ge=10, le=110)] = None) -> RecommendResponse:
+    def answer(request: Request, response: Response, key: str, kind, make, **options):
         s = request.app.state.services
-        products = [s.product(r["article_id"], r["why"]) for r in s.recommender.recommend(customer, k, age)]
-        return RecommendResponse(customer=customer, products=products,
-                                 known_customer=s.recommender.own_purchases(customer).height > 0)
+        result, response.headers["X-Cache"] = s.cache.get_or_make(f"hm:{s.version}:{key}", kind, make, **options)
+        return result
+
+    @app.get("/recommend/{customer}")
+    def recommend(request: Request, response: Response, customer: Annotated[int, Path(ge=0, lt=2**32 - 1)],
+                  k: HowMany = 12, age: Annotated[int | None, Query(ge=10, le=110)] = None) -> RecommendResponse:
+        s = request.app.state.services
+
+        def make():
+            products = [s.product(r["article_id"], r["why"]) for r in s.recommender.recommend(customer, k, age)]
+            return RecommendResponse(customer=customer, products=products,
+                                     known_customer=s.recommender.own_purchases(customer).height > 0)
+
+        return answer(request, response, f"recommend:{customer}:{k}:{age}", RecommendResponse, make)
 
     @app.get("/similar/{article}")
-    def similar(request: Request, article: int, k: HowMany = 12) -> SimilarResponse:
+    def similar(request: Request, response: Response, article: int, k: HowMany = 12) -> SimilarResponse:
         s = request.app.state.services
         if article not in s.recommender.article_row:
             raise HTTPException(404, "This product does not exist")
-        return SimilarResponse(product=s.product(article), products=[s.product(a) for a in s.similar(article, k)])
+
+        def make():
+            return SimilarResponse(product=s.product(article), products=[s.product(a) for a in s.similar(article, k)])
+
+        return answer(request, response, f"similar:{article}:{k}", SimilarResponse, make)
 
     @app.get("/search")
-    def search(request: Request, q: Annotated[str, Query(min_length=2, max_length=200)],
+    def search(request: Request, response: Response, q: Annotated[str, Query(min_length=2, max_length=200)],
                k: HowMany = 12) -> SearchResponse:
-        s, mode = request.app.state.services, "smart"
-        try:
-            found = smart_search(s.engine, s.parser, q)
-        except (OSError, ValueError, KeyError) as problem:       # Ollama is off, or gave a broken answer
-            log.warning("LLM not available, using basic search: %r", problem)
-            found, mode = s.engine.hybrid(q), "basic"
-        products = [s.product(a) for a in s.engine.one_per_product(found)[:k]]
-        return SearchResponse(query=q, mode=mode, products=products)
+        s, q = request.app.state.services, " ".join(q.lower().split())
+
+        def make():
+            mode = "smart"
+            try:
+                found = smart_search(s.engine, s.parser, q)
+            except (OSError, ValueError, KeyError) as problem:   # Ollama is off, or gave a broken answer
+                log.warning("LLM not available, using basic search: %r", problem)
+                found, mode = s.engine.hybrid(q), "basic"
+            products = [s.product(a) for a in s.engine.one_per_product(found)[:k]]
+            return SearchResponse(query=q, mode=mode, products=products)
+
+        # A "basic" answer is not saved: as soon as the LLM is back, we want the better one
+        return answer(request, response, f"search:{q}:{k}", SearchResponse, make,
+                      keep=lambda result: result.mode == "smart")
 
     return app
 

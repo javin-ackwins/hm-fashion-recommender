@@ -4,3 +4,5 @@ mlflow.db
 mlruns/
 mlflow.db
 mlruns/
+
+__pycache__/

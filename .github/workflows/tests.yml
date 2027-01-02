@@ -1,0 +1,29 @@
+# GitHub runs this on a fresh computer after every push
+name: tests
+on:
+  push:
+  workflow_dispatch:          # adds a "Run workflow" button
+
+permissions:
+  contents: read              # this job may read the code, nothing else
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+
+      # Only what the tests need, in the exact versions of uv.lock (no PyTorch: it is several GB)
+      - name: Install
+        run: |
+          uv export --frozen --no-hashes --no-emit-project -o versions.txt > /dev/null
+          uv venv --python 3.11
+          uv pip install -c versions.txt fastapi httpx redis polars pyarrow numpy lightgbm faiss-cpu bm25s PyStemmer pytest
+
+      - name: Look for mistakes in the code
+        run: uvx ruff check src scripts tests --select E9,F
+
+      - name: Run the tests
+        run: uv run --no-sync pytest -v

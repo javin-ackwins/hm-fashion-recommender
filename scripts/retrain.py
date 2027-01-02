@@ -61,6 +61,7 @@ def main(today: date | None, n_weeks: int, settings: dict) -> None:
             live_score = scores["live"]["map_at_12"]
         elif live_score is not None:
             print(f"   live       MAP@12 {live_score:.5f}   (from its own exam in this same week)")
+            mlflow.log_metric("live_map_at_12", live_score)
         for name, s in scores.items():
             print(f"   {name:<10} MAP@12 {s['map_at_12']:.5f}   Recall@12 {s['recall_at_12']:.4f}")
             mlflow.log_metrics({f"{name}_{metric}": value for metric, value in s.items()})
